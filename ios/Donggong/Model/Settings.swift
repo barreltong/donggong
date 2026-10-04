@@ -16,7 +16,7 @@ enum SettingsStore {
     static func resetAll() {
         let keys = [
             ThemeMode.key, AppLanguage.key, ReaderMode.key, DoublePageOrder.key,
-            PageTurnDirection.key, ListingMode.key, CardViewMode.key, GalleryLanguage.key,
+            PageTurnDirection.key, ListingMode.key, CardViewMode.key, GalleryLanguage.key, ImageCacheLimit.key,
         ]
         for key in keys {
             UserDefaults.standard.removeObject(forKey: key)

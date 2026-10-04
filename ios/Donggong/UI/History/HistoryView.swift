@@ -13,6 +13,7 @@ struct HistoryView: View {
     @State private var galleries: [Gallery] = []
     @State private var entryCount = 0
     @State private var missingCount = 0
+    @State private var loadFailed = false
     @State private var attempt = 0
     @State private var isLoading = true
     @State private var confirmClear = false
@@ -58,7 +59,7 @@ struct HistoryView: View {
         if galleries.isEmpty {
             if isLoading {
                 LoadingView()
-            } else if missingCount > 0 {
+            } else if missingCount > 0 || loadFailed {
                 ContentUnavailableView {
                     Label(tr("기록을 불러오지 못했습니다", "Could not load the history"), systemImage: "wifi.exclamationmark")
                 } description: {
@@ -125,6 +126,7 @@ struct HistoryView: View {
         loadGeneration += 1
         let generation = loadGeneration
         isLoading = true
+        loadFailed = false
         defer {
             if generation == loadGeneration { isLoading = false }
         }
@@ -133,6 +135,7 @@ struct HistoryView: View {
         do {
             ids = try app.library.historyIDs()
         } catch {
+            loadFailed = true
             Self.logger.error("Could not read history: \(error.localizedDescription)")
             return
         }
@@ -149,9 +152,9 @@ struct HistoryView: View {
 
         let missing = ids.filter { byID[$0] == nil }
         for chunk in missing.chunks(of: Self.fetchConcurrency) {
-            guard generation == loadGeneration else { return }
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             let fetched = await CoreBridge.details(ids: Array(chunk))
-            guard generation == loadGeneration else { return }
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             for gallery in fetched {
                 byID[gallery.id] = gallery
                 app.library.cacheGallery(gallery)
@@ -162,9 +165,9 @@ struct HistoryView: View {
     }
 
     private func remove(_ id: Int64) {
-        galleries.removeAll { $0.id == id }
         do {
             try app.library.removeHistory(id)
+            galleries.removeAll { $0.id == id }
         } catch {
             Self.logger.error("Could not remove history entry: \(error.localizedDescription)")
             app.showToast(tr("기록을 삭제하지 못했습니다.", "Could not delete the history entry."))

@@ -18,6 +18,7 @@ final class HomeModel {
 
     @ObservationIgnored private var requestVersion = 0
     @ObservationIgnored private var requestedLanguage: GalleryLanguage?
+    @ObservationIgnored private var requestedListing: ListingMode?
     @ObservationIgnored private var lastRequest = (page: 1, replace: true)
     private let library: LibraryStore
     private let logger = Logger(subsystem: "io.github.devgaki.donggong", category: "HomeModel")
@@ -27,14 +28,14 @@ final class HomeModel {
     }
 
     var canLoadMore: Bool {
-        ListingMode.stored == .scroll && !isLoading && !loadFailed && galleries.count < totalCount
+        ListingMode.stored == .scroll && !isLoading && !loadFailed && page < (totalCount + 24) / 25
     }
 
     /// Loads the first page when the list is empty or the default language changed.
     func ensureLoaded() async {
         recentSearches = library.recentSearches()
         let language = GalleryLanguage.stored
-        if language == requestedLanguage && (isLoading || !galleries.isEmpty) { return }
+        if language == requestedLanguage && ListingMode.stored == requestedListing && (isLoading || !galleries.isEmpty) { return }
         await load(page: 1, replace: true)
     }
 
@@ -62,6 +63,13 @@ final class HomeModel {
         requestVersion += 1
         query = raw
         activeQuery = normalized
+        recordSearch(normalized)
+        Task { await load(page: 1, replace: true) }
+    }
+
+    /// Records every submitted query, including direct gallery ID lookups.
+    func recordSearch(_ raw: String) {
+        let normalized = TagInfo.normalizeQuery(raw)
         if !normalized.isEmpty {
             do {
                 try library.addRecentSearch(normalized)
@@ -70,7 +78,10 @@ final class HomeModel {
             }
             recentSearches = library.recentSearches()
         }
-        Task { await load(page: 1, replace: true) }
+    }
+
+    func refreshRecentSearches() {
+        recentSearches = library.recentSearches()
     }
 
     func removeRecentSearch(_ query: String) {
@@ -101,6 +112,7 @@ final class HomeModel {
         galleries = []
         recentSearches = []
         requestedLanguage = nil
+        requestedListing = nil
         lastRequest = (1, true)
         isLoading = false
         loadFailed = false
@@ -114,6 +126,7 @@ final class HomeModel {
         let language = GalleryLanguage.stored
         let listing = ListingMode.stored
         requestedLanguage = language
+        requestedListing = listing
         lastRequest = (target, replace)
         isLoading = true
         loadFailed = false
@@ -137,6 +150,8 @@ final class HomeModel {
             }
             page = target
             if replace { scrollToTopRequest += 1 }
+        } catch is CancellationError {
+            return
         } catch {
             guard version == requestVersion else { return }
             logger.error("Gallery list failed: \(error.localizedDescription)")

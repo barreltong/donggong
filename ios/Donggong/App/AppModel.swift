@@ -43,6 +43,7 @@ final class AppModel {
     }
 
     func openReader(_ galleryID: Int64, page: Int = 0) {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let route = ReaderRoute(galleryID: galleryID, page: page)
         if detail != nil {
             // A cover cannot be presented while the sheet is still dismissing.
@@ -69,7 +70,13 @@ final class AppModel {
         detail = nil
         reader = nil
         selectedTab = .home
-        home.submit(query)
+        let normalized = TagInfo.normalizeQuery(query)
+        if let id = Int64(normalized), id > 0 {
+            home.recordSearch(normalized)
+            openReader(id)
+        } else {
+            home.submit(normalized)
+        }
     }
 
     func toggleGalleryFavorite(_ gallery: Gallery, tr: Tr) {

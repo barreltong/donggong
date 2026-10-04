@@ -3,9 +3,9 @@ import SwiftUI
 
 struct ReaderView: View {
     let route: ReaderRoute
+    let onClose: () -> Void
 
     @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.tr) private var tr
     @Environment(\.colorScheme) private var appColorScheme
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -25,9 +25,14 @@ struct ReaderView: View {
     @State private var showDetails = false
     @State private var showJump = false
     @State private var pendingSearch: String?
-    @State private var prefetchTask: Task<Void, Never>?
-    @State private var pickerMode = ReaderMode.stored
+    @State private var prefetchSession: GalleryPrefetchSession?
+    @AppStorage(ReaderMode.key) private var pickerMode = ReaderMode.fallback
     @State private var sliderValue = 0.0
+    @State private var backOffset: CGFloat = 0
+    @State private var readerWidth: CGFloat = 0
+    @State private var backDecision: Bool?
+    @State private var isClosing = false
+    @GestureState private var backGestureActive = false
 
     private static let logger = Logger(subsystem: "io.github.devgaki.donggong", category: "Reader")
 
@@ -37,26 +42,70 @@ struct ReaderView: View {
     private var controlsVisible: Bool { showControls || voiceOverEnabled }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
+        GeometryReader { geometry in
+            ZStack {
+                Color.black.ignoresSafeArea()
 
-            if let gallery, !gallery.images.isEmpty {
-                pages
-                    .ignoresSafeArea()
-            } else if loadFailed || gallery != nil {
-                failureView
-            } else {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(.white)
+                if let gallery, !gallery.images.isEmpty {
+                    GeometryReader { geometry in
+                        pages
+                            .scrollDisabled(backOffset > 0)
+                            // Webtoon pages contain text at their edges; keep them clear of
+                            // the Dynamic Island and home indicator even with controls hidden.
+                            .ignoresSafeArea(.container, edges: mode == .webtoon ? [] : .all)
+                            .simultaneousGesture(
+                                DragGesture(minimumDistance: 20, coordinateSpace: .named("readerBackSwipe"))
+                                    .updating($backGestureActive) { _, active, _ in active = true }
+                                    .onChanged { value in
+                                        guard !isClosing, !showDetails, !showJump else { return }
+                                        if backDecision == nil {
+                                            backDecision = ReaderBackSwipe.canStart(
+                                                startX: value.startLocation.x,
+                                                width: geometry.size.width,
+                                                translation: value.translation
+                                            )
+                                        }
+                                        guard backDecision == true else { return }
+                                        backOffset = min(geometry.size.width, max(0, value.translation.width))
+                                    }
+                                    .onEnded { value in
+                                        if backDecision == true && ReaderBackSwipe.shouldDismiss(
+                                            startX: value.startLocation.x,
+                                            width: geometry.size.width,
+                                            translation: value.translation
+                                        ) {
+                                            closeReader()
+                                        } else {
+                                            resetBackSwipe()
+                                        }
+                                    }
+                            )
+                    }
+                } else if loadFailed || gallery != nil {
+                    failureView
+                } else {
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
+                }
+
+                if controlsVisible || gallery == nil || images.isEmpty {
+                    controls
+                        .transition(.opacity)
+                }
             }
-
-            if controlsVisible || gallery == nil || images.isEmpty {
-                controls
-                    .transition(.opacity)
+            .offset(x: backOffset)
+            .onAppear { readerWidth = geometry.size.width }
+            .onChange(of: geometry.size.width) { _, width in
+                readerWidth = width
+                if !isClosing { resetBackSwipe() }
             }
         }
-        .accessibilityAction(.escape) { dismiss() }
+        .coordinateSpace(name: "readerBackSwipe")
+        .onChange(of: backGestureActive) { _, active in
+            if !active && !isClosing { resetBackSwipe() }
+        }
+        .accessibilityAction(.escape) { closeReader() }
         .environment(\.colorScheme, .dark)
         .statusBarHidden(!controlsVisible)
         .persistentSystemOverlays(controlsVisible ? .automatic : .hidden)
@@ -75,7 +124,7 @@ struct ReaderView: View {
             if page != currentPage { jump(to: page) }
         }
         .onChange(of: pickerMode) { changeMode(pickerMode) }
-        .onDisappear { prefetchTask?.cancel() }
+        .onDisappear { prefetchSession?.stop(); prefetchSession = nil }
         .sheet(isPresented: $showDetails, onDismiss: runPendingSearch) {
             GalleryDetailView(
                 galleryID: route.galleryID,
@@ -232,7 +281,7 @@ struct ReaderView: View {
         let isFavorite = app.library.favorites.containsGallery(route.galleryID)
 
         return HStack(spacing: 4) {
-            barButton("chevron.backward", label: tr("뒤로", "Back")) { dismiss() }
+            barButton("chevron.backward", label: tr("뒤로", "Back")) { closeReader() }
 
             Text(gallery?.title ?? "")
                 .font(.subheadline.weight(.semibold))
@@ -273,7 +322,9 @@ struct ReaderView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        // Keep white controls legible as bright pages move beneath the glass.
+        .background(Color.black.opacity(0.6), in: .rect(cornerRadius: 24))
+        .glassEffect(.regular.tint(.black.opacity(0.35)), in: .rect(cornerRadius: 24))
     }
 
     private var bottomBar: some View {
@@ -335,6 +386,7 @@ struct ReaderView: View {
     private func load() async {
         do {
             let loaded = try await CoreBridge.readerData(id: route.galleryID)
+            guard !Task.isCancelled else { return }
             let start = loaded.images.isEmpty ? 0 : min(max(route.page, 0), loaded.images.count - 1)
             currentPage = start
             restorePage = start
@@ -351,6 +403,23 @@ struct ReaderView: View {
             Self.logger.error("Reader data failed: \(error.localizedDescription)")
             loadFailed = true
         }
+    }
+
+    private func closeReader() {
+        guard !isClosing else { return }
+        isClosing = true
+        prefetchSession?.stop()
+        prefetchSession = nil
+        withAnimation(.easeOut(duration: 0.22), completionCriteria: .logicallyComplete) {
+            backOffset = readerWidth
+        } completion: {
+            onClose()
+        }
+    }
+
+    private func resetBackSwipe() {
+        backDecision = nil
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) { backOffset = 0 }
     }
 
     private func toggleControls() {
@@ -382,23 +451,15 @@ struct ReaderView: View {
         app.search(tag)
     }
 
-    /// Warms the disk cache for the next pages, dropping work for pages left behind.
+    /// Warms only the next two pages (two spreads), cancelling work left behind.
     private func schedulePrefetch() {
-        prefetchTask?.cancel()
-        guard !images.isEmpty else { return }
+        guard !images.isEmpty, !isClosing else { return }
+        prefetchSession?.stop()
         let spread = mode == .doublePage
         let first = spread ? (currentPage / 2 + 1) * 2 : currentPage + 1
         let count = spread ? 4 : 2
-        let urls = images.dropFirst(first).prefix(count).map(\.url).filter { !$0.isEmpty }
-        prefetchTask = Task {
-            try? await Task.sleep(for: .milliseconds(100))
-            guard !Task.isCancelled else { return }
-            await withTaskGroup(of: Void.self) { group in
-                for url in urls {
-                    group.addTask { await ImagePipeline.shared.prefetch(url) }
-                }
-            }
-        }
+        let upcoming = Array(images.dropFirst(first).prefix(count))
+        prefetchSession = GalleryPrefetchSession(images: upcoming)
     }
 
     private struct LayoutKey: Hashable {
@@ -429,7 +490,7 @@ private struct ReaderPageView: View {
         self.onTap = onTap
         var cached: [String: UIImage] = [:]
         for slot in slots.compactMap({ $0 }) {
-            if let hit = ImagePipeline.shared.cachedImage(url: slot.url, maxPixelWidth: Self.decodeWidth) {
+            if let hit = ImagePipeline.shared.cachedImage(url: slot.url, hash: slot.imageHash, maxPixelWidth: Self.decodeWidth) {
                 cached[slot.url] = hit.image
             }
         }
@@ -499,6 +560,7 @@ private struct ReaderPageView: View {
                 }
             }
             for await (url, decoded) in group {
+                guard !Task.isCancelled else { continue }
                 if let decoded {
                     loaded[url] = decoded.image
                 } else if !Task.isCancelled {

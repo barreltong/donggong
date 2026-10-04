@@ -161,7 +161,6 @@ struct FavoritesView: View {
 
     /// Fills `loaded` from the metadata cache first, then fetches the rest in small batches.
     private func load(_ ids: [Int64]) async {
-        guard !ids.isEmpty else { return }
         loadGeneration += 1
         let generation = loadGeneration
         isLoading = true
@@ -169,14 +168,15 @@ struct FavoritesView: View {
             if generation == loadGeneration { isLoading = false }
         }
 
+        guard !ids.isEmpty, !Task.isCancelled else { return }
         let cached = app.library.cachedGalleries(ids: ids)
         loaded.merge(cached) { _, new in new }
 
         let missing = ids.filter { cached[$0] == nil }
         for chunk in missing.chunks(of: Self.fetchConcurrency) {
-            guard generation == loadGeneration else { return }
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             let fetched = await CoreBridge.details(ids: Array(chunk))
-            guard generation == loadGeneration else { return }
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             for gallery in fetched {
                 loaded[gallery.id] = gallery
                 app.library.cacheGallery(gallery)

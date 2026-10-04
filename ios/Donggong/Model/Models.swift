@@ -133,11 +133,29 @@ struct TagInfo: Hashable, Sendable {
         return "\(kind):\(normalizeValue(value))"
     }
 
-    static func normalizeQuery(_ query: String) -> String {
-        query.split(whereSeparator: \.isWhitespace)
-            .map { normalizeLabel(String($0)) }
-            .joined(separator: " ")
+    /// Namespaces separate tags; spaces inside a tag become underscores only for searching.
+    static func queryParts(_ query: String) -> [Substring] {
+        var labels: [Substring] = []
+        for part in query.split(whereSeparator: \.isWhitespace) {
+            if let last = labels.last {
+                let named = last.contains(":")
+                let standalone = last.hasPrefix("language:") || last.hasPrefix("gallery:")
+                let canonicalBoundary = (last.contains("_") && !last.contains(where: \.isWhitespace))
+                    || (!named && part.contains("_"))
+                if !part.contains(":"), !standalone, !canonicalBoundary {
+                    labels[labels.count - 1] = query[last.startIndex..<part.endIndex]
+                    continue
+                }
+            }
+            labels.append(part)
+        }
+        return labels
     }
+
+    static func normalizeQuery(_ query: String) -> String {
+        queryParts(query).map { normalizeLabel(String($0)) }.joined(separator: " ")
+    }
+
 }
 
 extension Array {

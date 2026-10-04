@@ -14,7 +14,9 @@ enum ImageFetch {
         var attempt = 0
         while !Task.isCancelled {
             do {
-                return try await ImagePipeline.shared.image(url: current, maxPixelWidth: maxPixelWidth)
+                let decoded = try await ImagePipeline.shared.image(url: current, hash: hash, maxPixelWidth: maxPixelWidth)
+                try Task.checkCancellation()
+                return decoded
             } catch {
                 if Task.isCancelled { return nil }
                 if !refreshed, let hash, !hash.isEmpty {
@@ -43,6 +45,8 @@ enum ImagePhase {
 private struct ImageLoadKey: Hashable {
     let url: String
     let attempt: Int
+    let maxPixelWidth: CGFloat
+    let hash: String?
 }
 
 /// A network image with a loading placeholder and a tap-to-retry state.
@@ -54,6 +58,8 @@ struct RemoteImage: View {
 
     @State private var phase: ImagePhase
     @State private var phaseURL: String
+    @State private var phaseHash: String?
+    @State private var phaseWidth: CGFloat
     @State private var attempt = 0
     @Environment(\.palette) private var palette
     @Environment(\.tr) private var tr
@@ -63,13 +69,15 @@ struct RemoteImage: View {
         self.hash = hash
         self.maxPixelWidth = maxPixelWidth
         self.contentMode = contentMode
-        _phase = State(initialValue: Self.initialPhase(url: url, maxPixelWidth: maxPixelWidth))
+        _phase = State(initialValue: Self.initialPhase(url: url, hash: hash, maxPixelWidth: maxPixelWidth))
         _phaseURL = State(initialValue: url)
+        _phaseHash = State(initialValue: hash)
+        _phaseWidth = State(initialValue: maxPixelWidth)
     }
 
     var body: some View {
         // A reused view can receive a new url before its load task restarts.
-        let current = phaseURL == url ? phase : Self.initialPhase(url: url, maxPixelWidth: maxPixelWidth)
+        let current = phaseURL == url && phaseHash == hash && phaseWidth == maxPixelWidth ? phase : Self.initialPhase(url: url, hash: hash, maxPixelWidth: maxPixelWidth)
         ZStack {
             switch current {
             case .success(let image):
@@ -103,15 +111,18 @@ struct RemoteImage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.easeOut(duration: 0.2), value: isLoaded(current))
-        .task(id: ImageLoadKey(url: url, attempt: attempt)) {
+        .task(id: ImageLoadKey(url: url, attempt: attempt, maxPixelWidth: maxPixelWidth, hash: hash)) {
             let target = url
-            if phaseURL != target {
+            if phaseURL != target || phaseHash != hash || phaseWidth != maxPixelWidth {
+                phaseWidth = maxPixelWidth
                 phaseURL = target
-                phase = Self.initialPhase(url: target, maxPixelWidth: maxPixelWidth)
+                phaseHash = hash
+                phase = Self.initialPhase(url: target, hash: hash, maxPixelWidth: maxPixelWidth)
             }
             if target.isEmpty || (isLoaded(phase) && attempt == 0) { return }
             phase = .loading
             if let decoded = await ImageFetch.load(url: target, hash: hash, maxPixelWidth: maxPixelWidth) {
+                guard !Task.isCancelled else { return }
                 phase = .success(decoded.image)
             } else if !Task.isCancelled {
                 phase = .failure
@@ -124,9 +135,9 @@ struct RemoteImage: View {
         return false
     }
 
-    private static func initialPhase(url: String, maxPixelWidth: CGFloat) -> ImagePhase {
+    private static func initialPhase(url: String, hash: String?, maxPixelWidth: CGFloat) -> ImagePhase {
         if url.isEmpty { return .empty }
-        if let cached = ImagePipeline.shared.cachedImage(url: url, maxPixelWidth: maxPixelWidth) {
+        if let cached = ImagePipeline.shared.cachedImage(url: url, hash: hash, maxPixelWidth: maxPixelWidth) {
             return .success(cached.image)
         }
         return .loading

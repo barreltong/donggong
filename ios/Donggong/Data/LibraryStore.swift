@@ -178,9 +178,10 @@ final class LibraryStore {
         }
         try upsertCache(gallery)
 
-        var overflow = FetchDescriptor<HistoryRecord>(sortBy: [SortDescriptor(\.viewedAt, order: .reverse)])
-        overflow.fetchOffset = Self.historyLimit
-        try context.fetch(overflow).forEach { context.delete($0) }
+        // Apply the limit after merging unsaved records; fetchOffset may include them.
+        let records = try context.fetch(FetchDescriptor<HistoryRecord>())
+        records.sorted { $0.viewedAt > $1.viewedAt }
+            .dropFirst(Self.historyLimit).forEach { context.delete($0) }
         try save()
         historyRevision += 1
     }
@@ -225,9 +226,11 @@ final class LibraryStore {
         } else {
             context.insert(RecentSearchRecord(query: query, searchedAt: .now))
         }
-        var overflow = FetchDescriptor<RecentSearchRecord>(sortBy: [SortDescriptor(\.searchedAt, order: .reverse)])
-        overflow.fetchOffset = Self.recentSearchLimit
-        try context.fetch(overflow).forEach { context.delete($0) }
+        // SwiftData can ignore fetchOffset for unsaved inserts and return the new row.
+        // Trim the merged results in memory so a fresh search is never deleted.
+        let records = try context.fetch(FetchDescriptor<RecentSearchRecord>())
+        records.sorted { $0.searchedAt > $1.searchedAt }
+            .dropFirst(Self.recentSearchLimit).forEach { context.delete($0) }
         try save()
     }
 

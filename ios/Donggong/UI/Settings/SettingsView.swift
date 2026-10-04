@@ -25,6 +25,8 @@ struct SettingsView: View {
     @AppStorage(DoublePageOrder.key) private var doublePageOrder = DoublePageOrder.fallback
     @AppStorage(PageTurnDirection.key) private var pageTurnDirection = PageTurnDirection.fallback
 
+    @AppStorage(ImageCacheLimit.key) private var imageCacheLimit = ImageCacheLimit.fallback
+
     @State private var updateState = UpdateState.idle
     @State private var exportDocument: BackupDocument?
     @State private var isExporting = false
@@ -39,6 +41,7 @@ struct SettingsView: View {
             Form {
                 appearanceSection
                 browsingSection
+                imageCacheSection
                 aboutSection
                 dataSection
             }
@@ -46,6 +49,9 @@ struct SettingsView: View {
             .background(palette.background)
             .navigationTitle(tr("설정", "Settings"))
             .disabled(isWorking)
+        }
+        .onChange(of: imageCacheLimit) {
+            Task.detached(priority: .utility) { ImagePipeline.shared.trimDiskCache() }
         }
         .fileExporter(
             isPresented: $isExporting,
@@ -146,6 +152,26 @@ struct SettingsView: View {
             } label: {
                 Label(tr("페이지 넘김 방향", "Page turn direction"), systemImage: "hand.point.left")
             }
+        }
+        .listRowBackground(palette.card)
+    }
+
+    private var imageCacheSection: some View {
+        Section {
+            Picker(selection: $imageCacheLimit) {
+                ForEach(ImageCacheLimit.allCases, id: \.self) { limit in
+                    Text(verbatim: limit.label).tag(limit)
+                }
+            } label: {
+                Label(tr("캐시 용량", "Cache capacity"), systemImage: "internaldrive")
+            }
+        } header: {
+            Text(tr("이미지 캐시", "Image cache"))
+        } footer: {
+            Text(tr(
+                "읽은 이미지와 다음 페이지를 저장합니다. 용량이 차면 오래된 이미지부터 정리합니다.",
+                "Caches viewed images and upcoming pages. Older images are cleared when the cache is full."
+            ))
         }
         .listRowBackground(palette.card)
     }

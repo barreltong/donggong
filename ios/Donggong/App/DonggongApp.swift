@@ -57,6 +57,17 @@ struct RootView: View {
                 Label(tr("설정", "Settings"), systemImage: "gearshape")
             }
         }
+        .accessibilityHidden(app.reader != nil)
+        .allowsHitTesting(app.reader == nil)
+        .overlay {
+            if let route = app.reader {
+                ReaderView(route: route, onClose: { app.reader = nil })
+                    .id(route.id)
+                    .appTheme(theme)
+                    .transition(.asymmetric(insertion: .move(edge: .trailing), removal: .identity))
+            }
+        }
+        .animation(.easeOut(duration: 0.25), value: app.reader?.id)
         .toastOverlay(bottomPadding: 72)
         .sheet(item: $app.detail, onDismiss: app.detailDismissed) { route in
             GalleryDetailView(
@@ -68,10 +79,6 @@ struct RootView: View {
             .presentationDragIndicator(.visible)
             .appTheme(theme)
             .toastOverlay()
-        }
-        .fullScreenCover(item: $app.reader) { route in
-            ReaderView(route: route)
-                .appTheme(theme)
         }
         .onAppear { showStorageWarning = app.storageFailed }
         .alert(tr("저장소를 열 수 없습니다", "Storage unavailable"), isPresented: $showStorageWarning) {

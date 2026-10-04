@@ -14,37 +14,62 @@ struct HomeView: View {
     var body: some View {
         let model = app.home
 
-        content(model)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.background)
-            .overlay(alignment: .top) {
-                if searchFocused {
-                    SearchSuggestionPanel(model: model, isFocused: $searchFocused, onSubmit: submit)
-                }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                HomeSearchHeader(
-                    model: model,
-                    isFocused: $searchFocused,
-                    cardMode: cardMode,
-                    onCycleCardMode: {
-                        searchFocused = false
-                        cardMode = cardMode.next
-                    },
-                    onSubmit: submit
-                )
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if listingMode == .pagination && model.totalCount > 0 {
-                    PaginationBar(page: model.page, totalCount: model.totalCount) { target in
-                        model.goToPage(target)
+        NavigationStack {
+            content(model)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(palette.background)
+                .overlay(alignment: .top) {
+                    if searchFocused {
+                        SearchSuggestionPanel(model: model, isFocused: $searchFocused, onSubmit: submit)
                     }
                 }
-            }
-            .task(id: language) { await model.ensureLoaded() }
-            .onChange(of: model.scrollToTopRequest) {
-                position.scrollTo(edge: .top)
-            }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    HomeSearchHeader(
+                        model: model,
+                        isFocused: $searchFocused,
+                        cardMode: cardMode,
+                        onCycleCardMode: {
+                            searchFocused = false
+                            cardMode = cardMode.next
+                        },
+                        onSubmit: submit
+                    )
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if listingMode == .pagination && model.totalCount > 0 {
+                        PaginationBar(page: model.page, totalCount: model.totalCount) { target in
+                            model.goToPage(target)
+                        }
+                    }
+                }
+                .toolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        if searchFocused {
+                            Spacer()
+                            Button { searchFocused = false } label: {
+                                Image(systemName: "chevron.backward")
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(.rect)
+                            }
+                            .accessibilityLabel(tr("키보드 내리기", "Dismiss keyboard"))
+                        }
+                    }
+                }
+                .task(id: "\(language.rawValue):\(listingMode.rawValue)") { await model.ensureLoaded() }
+                .onChange(of: app.reader?.id) { _, id in
+                    if id != nil { searchFocused = false }
+                }
+                .onChange(of: app.detail?.id) { _, id in
+                    if id != nil { searchFocused = false }
+                }
+                .onChange(of: app.selectedTab) { _, tab in
+                    if tab != .home { searchFocused = false }
+                }
+                .onChange(of: model.scrollToTopRequest) {
+                    position.scrollTo(edge: .top)
+                }
+                .toolbar(.hidden, for: .navigationBar)
+        }
     }
 
     @ViewBuilder
@@ -104,14 +129,8 @@ struct HomeView: View {
     }
 
     private func submit(_ text: String) {
-        let normalized = TagInfo.normalizeQuery(text)
-        if let id = Int64(normalized), id > 0 {
-            searchFocused = false
-            app.openReader(id)
-        } else {
-            searchFocused = false
-            app.home.submit(normalized)
-        }
+        searchFocused = false
+        app.search(text)
     }
 }
 
@@ -211,13 +230,13 @@ private struct SearchSuggestionPanel: View {
     var body: some View {
         let showRecent = model.query.isEmpty && !model.recentSearches.isEmpty
 
-        Group {
+        VStack(spacing: 0) {
             if showRecent || !suggestions.isEmpty {
-                ViewThatFits(in: .vertical) {
+                ScrollView {
                     rows(showRecent: showRecent)
-                    ScrollView { rows(showRecent: showRecent) }
                 }
-                .frame(maxHeight: 360)
+                .frame(height: min(CGFloat((showRecent ? model.recentSearches.count : 0) + suggestions.count) * 40
+                    + (showRecent ? 36 : 0) + (suggestions.isEmpty ? 0 : 30) + 12, 360))
                 .background(palette.card, in: .rect(cornerRadius: 18))
                 .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(palette.outline.opacity(0.35), lineWidth: 0.6) }
                 .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
@@ -227,14 +246,14 @@ private struct SearchSuggestionPanel: View {
         .task(id: SuggestionRequest(query: model.query)) {
             suggestions = []
             let query = model.query
-            let lastToken = query.lastIndex(of: " ").map { String(query[query.index(after: $0)...]) } ?? query
-            let term = lastToken.firstIndex(of: ":").map { String(lastToken[lastToken.index(after: $0)...]) } ?? lastToken
+            let token = TagCompletion.token(in: query)
+            let term = TagCompletion.term(in: token)
             guard term.count >= 2 else { return }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
             let result = await CoreBridge.tagSuggestions(query: term)
             guard !Task.isCancelled else { return }
-            suggestions = result
+            suggestions = TagCompletion.matches(result, token: token)
         }
     }
 
@@ -330,14 +349,7 @@ private struct SearchSuggestionPanel: View {
 
     /// Replaces the token being typed with the suggestion and leaves room for the next one.
     private func apply(_ suggestion: TagSuggestion) {
-        var parts = model.query.split(whereSeparator: \.isWhitespace).map(String.init)
-        let tag = TagInfo.normalizeLabel(suggestion.fullTag)
-        if parts.isEmpty {
-            parts = [tag]
-        } else {
-            parts[parts.count - 1] = tag
-        }
-        model.query = parts.joined(separator: " ") + " "
+        model.query = TagCompletion.applying(suggestion, to: model.query)
         isFocused.wrappedValue = true
     }
 }
