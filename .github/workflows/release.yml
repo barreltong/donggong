@@ -45,7 +45,7 @@ jobs:
         run: |
           mkdir -p app/libs
           cd core
-          gomobile bind -target=android -androidapi=26 -o ../app/libs/core.aar .
+          gomobile bind '-ldflags=-extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384' -target=android -androidapi=26 -o ../app/libs/core.aar .
           cd ..
 
       - name: Restore Android Keystore
@@ -93,7 +93,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp artifacts/android/app-release.apk "dist/donggong-${GITHUB_REF_NAME}.apk"
+          cp artifacts/android/app-release.apk "dist/iris-${GITHUB_REF_NAME}.apk"
           ipa=(artifacts/ios/*.ipa)
           if [ "${#ipa[@]}" -ne 1 ] || [ ! -f "${ipa[0]}" ]; then
             echo "::error::Expected exactly one IPA artifact"
@@ -108,5 +108,5 @@ jobs:
           name: ${{ github.ref_name }}
           generate_release_notes: true
           files: |
-            dist/donggong-${{ github.ref_name }}.apk
+            dist/iris-${{ github.ref_name }}.apk
             dist/donggong-${{ github.ref_name }}-unsigned.ipa

@@ -26,7 +26,6 @@ var (
 	commonKeyRe     = regexp.MustCompile(`b: '(\d+)/`)
 	caseRe          = regexp.MustCompile(`case (\d+):`)
 	contentRangeRe  = regexp.MustCompile(`/(\d+)$`)
-	cleanTagRe      = regexp.MustCompile(`[^a-z0-9_]`)
 )
 
 type hitomiClient struct {
@@ -395,16 +394,10 @@ func (h *hitomiClient) ResolveImageUrl(hash string, forceRefresh bool) (string, 
 }
 
 func (h *hitomiClient) GetTagSuggestions(query string) ([]TagSuggestion, error) {
-	if query == "" {
+	u, namespace, ok := tagSuggestionURL(query)
+	if !ok {
 		return []TagSuggestion{}, nil
 	}
-	clean := cleanTagRe.ReplaceAllString(strings.ToLower(query), "")
-	if clean == "" {
-		return []TagSuggestion{}, nil
-	}
-
-	path := strings.Join(strings.Split(clean, ""), "/")
-	u := fmt.Sprintf("%s/global/%s.json", TagIndexBase, path)
 
 	body, code, _, err := h.dpi.Fetch(u, nil)
 	if err != nil || code != 200 {
@@ -416,18 +409,24 @@ func (h *hitomiClient) GetTagSuggestions(query string) ([]TagSuggestion, error) 
 		return []TagSuggestion{}, nil
 	}
 
-	limit := len(rawItems)
-	if limit > 20 {
-		limit = 20
-	}
-
-	suggestions := make([]TagSuggestion, 0, limit)
-	for i := 0; i < limit; i++ {
-		item := rawItems[i]
+	// Pupil처럼 서버가 보낸 순서를 유지하며, 분류 필터와 중복 제거만 적용합니다.
+	suggestions := make([]TagSuggestion, 0, 30)
+	seen := make(map[string]bool)
+	for _, item := range rawItems {
 		if len(item) < 3 {
 			continue
 		}
 		tag, _ := item[0].(string)
+		itemType, _ := item[2].(string)
+		itemType = canonicalSuggestionNamespace(itemType)
+		if tag == "" || (namespace != "global" && namespace != itemType) {
+			continue
+		}
+		key := itemType + ":" + tag
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		var count int
 		switch c := item[1].(type) {
 		case float64:
@@ -435,15 +434,58 @@ func (h *hitomiClient) GetTagSuggestions(query string) ([]TagSuggestion, error) 
 		case string:
 			count, _ = strconv.Atoi(c)
 		}
-		itemType, _ := item[2].(string)
 		suggestions = append(suggestions, TagSuggestion{
 			Tag:   tag,
 			Count: count,
 			Type:  itemType,
 		})
+		// 분류 필터와 중복 제거를 먼저 적용해야 뒤쪽의 작가 후보가 누락되지 않습니다.
+		if len(suggestions) == 30 {
+			break
+		}
 	}
 
 	return suggestions, nil
+}
+
+func canonicalSuggestionNamespace(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "series" {
+		return "parody"
+	}
+	return value
+}
+
+func tagSuggestionURL(query string) (string, string, bool) {
+	query = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "-"))
+	namespace, term := "global", query
+	if field, value, found := strings.Cut(query, ":"); found {
+		namespace, term = canonicalSuggestionNamespace(field), value
+	}
+	switch namespace {
+	case "global", "artist", "group", "tag", "female", "male", "character", "parody", "language", "type":
+	default:
+		return "", "", false
+	}
+	term = strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(term, "_", " ")), " "))
+	if namespace == "global" && term == "" {
+		return "", "", false
+	}
+	// 원본 검색 서비스와 같은 문자별 경로 규칙을 사용하고, 이름의 기호와 유니코드를 보존합니다.
+	parts := []string{namespace}
+	for _, char := range term {
+		segment := string(char)
+		switch char {
+		case ' ':
+			segment = "_"
+		case '/':
+			segment = "slash"
+		case '.':
+			segment = "dot"
+		}
+		parts = append(parts, url.PathEscape(segment))
+	}
+	return TagIndexBase + "/" + strings.Join(parts, "/") + ".json", namespace, true
 }
 
 func (h *hitomiClient) getGgTable(forceRefresh bool) (*ggTable, error) {

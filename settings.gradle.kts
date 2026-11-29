@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "donggong"
+rootProject.name = "Iris"
 include(":app")

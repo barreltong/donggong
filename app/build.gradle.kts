@@ -29,19 +29,20 @@ if (releaseRequested) {
 
 tasks.register<Exec>("bindGoCore") {
     workingDir = rootProject.file("core")
-    commandLine("gomobile", "bind", "-target=android", "-androidapi=26", "-o", "${project.projectDir}/libs/core.aar", ".")
+    commandLine("gomobile", "bind", "-ldflags=-extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384", "-target=android", "-androidapi=26", "-o", "${project.projectDir}/libs/core.aar", ".")
 }
 
 android {
-    namespace = "com.example.donggong"
+    namespace = "io.github.barreltong.iris"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.donggong"
+        applicationId = "io.github.barreltong.iris"
         minSdk = 26
         targetSdk = 35
-        versionCode = 261
-        versionName = "2.6.1"
+        versionCode = 275
+        versionName = "2.7.5-iris-preview"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a", "x86_64"))
@@ -85,12 +86,17 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(files("libs/core.aar"))
 
     // Compose BOM
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
     implementation(composeBom)
     androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
